@@ -30,6 +30,24 @@ fn syncing() -> Response {
     json_error(StatusCode::SERVICE_UNAVAILABLE, "keyring_syncing")
 }
 
+/// One ready checkpoint for the whole page, without constructing balance lists.
+pub async fn activations(
+    State(state): State<Arc<AppState>>,
+    JsonPath(chain): JsonPath<u64>,
+    axum::Json(query): axum::Json<crate::http::Accounts>,
+) -> Response {
+    if !(1..=50).contains(&query.accounts.len()) {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_account_count");
+    }
+    let Some(index) = state.keyrings.get(&chain) else {
+        return json_error(StatusCode::NOT_FOUND, "keyring_not_configured");
+    };
+    index
+        .active(&query.accounts)
+        .map(json_ok)
+        .unwrap_or_else(syncing)
+}
+
 /// Bounded point lookups, independent of the truncated keyring feed lists.
 pub async fn holdings(
     State(state): State<Arc<AppState>>,

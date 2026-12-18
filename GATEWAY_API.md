@@ -1189,6 +1189,16 @@ someone gift keys from many creator addresses that sort early, crowding real hol
 holding reachable, but they don't change which accounts a feed selects. The route is public, since
 key ownership is public chain data.
 
+### Key badges
+
+`POST /api/chains/{chain}/key-activations`
+accepts `{"accounts":["0x…","0x…"]}` for 1 to 50 accounts. It returns
+`{market, checkpoint, active: [boolean]}` in request order at one ready
+checkpoint. The flags indicate activation regardless of the current balance.
+The host uses its local key index without RPC. Invalid counts return 400
+`invalid_account_count`, an unconfigured chain returns 404 `keyring_not_configured`
+and an unavailable index returns 503 `keyring_syncing`.
+
 ### Management balances
 
 `GET /api/chains/{chain}/keyring/{holder}/balances?view=holding&limit=64&after=<address>` returns

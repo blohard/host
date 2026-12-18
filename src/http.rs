@@ -186,6 +186,13 @@ impl From<VerifyError> for ApiError {
     }
 }
 
+/// Requested authors in display order. Handlers bound the count before any work.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Accounts {
+    pub accounts: Vec<crate::chain::Address>,
+}
+
 pub fn json_ok(value: impl serde::Serialize) -> Response {
     Json(value).into_response()
 }

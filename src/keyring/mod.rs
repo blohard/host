@@ -212,6 +212,17 @@ impl Keyring {
         })
     }
 
+    /// Activation survives a creator selling every key. Use the same test as the balances page.
+    pub fn active(&self, accounts: &[Address]) -> Option<Value> {
+        self.read_ready(|model| {
+            let active: Vec<bool> = accounts
+                .iter()
+                .map(|a| model.supplies.contains_key(a))
+                .collect();
+            json!({"market":self.config.market,"checkpoint":model.checkpoint,"active":active})
+        })
+    }
+
     /// One page of an account's balances, seeking by address; no full-list scan.
     pub fn balances(
         &self,

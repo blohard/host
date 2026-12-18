@@ -1342,6 +1342,27 @@ fn management_endpoint_is_bounded_and_never_reads_rpc() {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let client = reqwest::Client::new();
+        let active = |chain: u64, accounts: Vec<Address>| {
+            client
+                .post(format!("{url}/api/chains/{chain}/key-activations"))
+                .json(&json!({"accounts":accounts}))
+                .send()
+        };
+        for length in [0, 51] {
+            assert_eq!(
+                active(84532, vec![CREATOR; length]).await.unwrap().status(),
+                400
+            );
+        }
+        let flags = active(84532, vec![Hex([2; 20]), CREATOR, CREATOR])
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(flags["active"], json!([false, true, true]));
+        assert_eq!(flags["market"], json!(config().market));
+        assert_eq!(flags["checkpoint"]["block"], "12");
         for (suffix, status) in [
             ("", StatusCode::OK),
             ("?view=holders&limit=256", StatusCode::OK),
@@ -1388,6 +1409,7 @@ fn management_endpoint_is_bounded_and_never_reads_rpc() {
             (84532, StatusCode::SERVICE_UNAVAILABLE),
             (8453, StatusCode::NOT_FOUND),
         ] {
+            assert_eq!(active(chain, vec![CREATOR]).await.unwrap().status(), status);
             let response = client
                 .get(format!(
                     "{url}/api/chains/{chain}/keyring/{CREATOR}/balances"

@@ -747,3 +747,95 @@ fn keyring_share_tabs_have_distinct_metadata_and_canonical_paths() {
     );
     std::fs::remove_dir_all(web).unwrap();
 }
+
+#[test]
+fn card_batches_only_read_local_bodies_with_bounded_work() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    with_server(
+        "card-bodies",
+        None,
+        |_| Setup::default(),
+        |Server {
+             base,
+             client,
+             state,
+             ..
+         }| async move {
+            let store = state.store.as_ref().unwrap();
+            let data = record("text/plain", b"a body");
+            let body = store.bodies.put(data.clone()).await.unwrap().0.to_hex();
+            let image = store
+                .attachments
+                .as_ref()
+                .unwrap()
+                .0
+                .put(record("image/png", b"pic"))
+                .await
+                .unwrap()
+                .0
+                .to_hex();
+            let unknown = hx(b"absent");
+            let url = format!("{base}/api/bodies");
+            let ask =
+                |hashes: Vec<String>| client.post(&url).json(&json!({"hashes":hashes})).send();
+            for count in [0, 51] {
+                assert_eq!(ask(vec![body.clone(); count]).await.unwrap().status(), 400);
+            }
+            let response = ask(vec![unknown, body, image]).await.unwrap();
+            assert_eq!(response.status(), 200);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(
+                response.json::<Value>().await.unwrap(),
+                json!([{"code":"content_not_found"},{"data":STANDARD.encode(data)},{"code":"fetch_single"}])
+            );
+        },
+    );
+}
+
+#[test]
+fn body_batches_defer_only_the_overflow_and_make_progress_on_an_oversized_record() {
+    with_server(
+        "batch-large-cap",
+        None,
+        |_| Setup {
+            max_body_bytes: 1 << 20,
+            ..Setup::default()
+        },
+        |Server {
+             base,
+             client,
+             state,
+             ..
+         }| async move {
+            let store = state.store.as_ref().unwrap();
+            let mut hashes = Vec::new();
+            for size in [32, 300 << 10, 520 << 10] {
+                let data = record("text/plain", &vec![b'a'; size]);
+                hashes.push(store.bodies.put(data).await.unwrap().0.to_hex());
+            }
+            let url = format!("{base}/api/bodies");
+            let ask = |ids: &[usize]| {
+                client
+                    .post(&url)
+                    .json(&json!({
+                        "hashes": ids.iter().map(|i| &hashes[*i]).collect::<Vec<_>>()
+                    }))
+                    .send()
+            };
+            let page: Value = ask(&[0, 1, 1, 0]).await.unwrap().json().await.unwrap();
+            assert!(page[0]["data"].is_string() && page[1]["data"].is_string());
+            assert_eq!(page[2]["code"], "deferred");
+            assert_eq!(page[3]["code"], "deferred");
+            let big: Value = ask(&[2, 0]).await.unwrap().json().await.unwrap();
+            assert_eq!(big, json!([{"code":"fetch_single"},{"code":"deferred"}]));
+            let small: Value = ask(&[0; 50]).await.unwrap().json().await.unwrap();
+            assert!(
+                small
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|v| v["data"].is_string())
+            );
+        },
+    );
+}

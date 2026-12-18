@@ -426,6 +426,29 @@ otherwise back off. The reference web client tries each of these up to three mor
 seconds apart, then keeps the bytes for a later pass. A `Retry-After` from the host replaces those
 delays, held between 2 and 30 seconds, and a `429` without one waits 2 seconds.
 
+### `POST /api/bodies`
+
+Send `{"hashes":["0x…","0x…"]}` for 1 to 50 post bodies. An invalid count
+returns 400 `invalid_body_count`. The host fills the response in request
+order with up to 512 KiB of body bytes before encoding.
+
+The response is a JSON array in request order. Each item has either `data`
+(the complete envelope in standard padded Base64) or a `code`. Verify each
+decoded record against its requested Keccak-256 hash before parsing. The
+response is served with `Cache-Control: no-store`. A client can retain verified
+bodies for the same five minutes as a single read.
+
+| Code | Client behavior |
+| --- | --- |
+| `content_not_found` | This body is missing and may arrive later. |
+| `taken_down` | Respect the removal. Do not fetch it again elsewhere. |
+| `store_failed` | The read failed. A later attempt may succeed. |
+| `deferred` | Ask for these entries together in the next batch. The first item is never deferred. |
+| `fetch_single` | Use the anchored GET below. Only that route handles attachments, older oversized records or peer pulls. |
+
+The batch reads local bodies only. It checks takedowns before reading and again
+before returning the whole answer. It never contacts peers or a chain.
+
 ### `GET /api/content/{hash}`
 
 Fetch a record, body or attachment, by hash.

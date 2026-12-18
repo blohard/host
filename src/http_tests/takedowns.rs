@@ -171,6 +171,13 @@ fn the_admin_takes_content_down_privately_and_can_restore_it() {
                 assert_eq!(gone.headers()[header::CACHE_CONTROL], "no-store");
                 assert_eq!(gone.json::<Value>().await.unwrap()["code"], "taken_down");
             }
+            let batch = post_json(
+                &client,
+                &format!("{base}/api/bodies"),
+                json!({"hashes":[hash]}),
+            )
+            .await;
+            assert_eq!(batch, json!([{"code":"taken_down"}]));
             let again = upload().await;
             assert_eq!(again.status(), 410);
             assert_eq!(again.json::<Value>().await.unwrap()["code"], "taken_down");

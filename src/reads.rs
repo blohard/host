@@ -18,7 +18,8 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde::Deserialize;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -196,6 +197,99 @@ async fn from_store(store: &StoreState, digest: &Digest) -> anyhow::Result<Optio
         Some((attachments, _)) => attachments.get(digest).await,
         None => Ok(None),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodyQuery {
+    hashes: Vec<crate::chain::Hash>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum BodyItem {
+    Found { data: String },
+    Other { code: &'static str },
+}
+
+/// Local bodies only. Never pull from peers or load attachments in bulk. An anchored
+/// GET can still do either on a miss, under its own admission and size checks.
+async fn local_body(
+    store: &StoreState,
+    digest: &Digest,
+    remaining: &mut usize,
+) -> anyhow::Result<BodyItem> {
+    if let Some(bytes) = store.bodies.get(digest).await? {
+        // The store's configured cap may have fallen since the record arrived.
+        if bytes.len() <= store.bodies.max_size() && bytes.len() <= BATCH_BYTES {
+            if bytes.len() > *remaining {
+                *remaining = 0;
+                return Ok(BodyItem::Other { code: "deferred" });
+            }
+            *remaining -= bytes.len();
+            return Ok(BodyItem::Found {
+                data: STANDARD.encode(bytes),
+            });
+        }
+        // Stop here too so a batch of oversized records cannot force 50 large reads.
+        *remaining = 0;
+    } else if store.peers.is_empty() {
+        let attachment = match &store.attachments {
+            Some((attachments, _)) => attachments.has(digest).await?,
+            None => false,
+        };
+        if !attachment {
+            return Ok(BodyItem::Other {
+                code: "content_not_found",
+            });
+        }
+    }
+    Ok(BodyItem::Other {
+        code: "fetch_single",
+    })
+}
+
+// Allow for base64 and JSON framing inside a 1 MiB response.
+const BATCH_BYTES: usize = 512 << 10;
+
+pub async fn bodies(
+    State(state): State<Arc<AppState>>,
+    axum::Json(query): axum::Json<BodyQuery>,
+) -> Response {
+    let Some(store) = state.store.as_ref() else {
+        return json_said(StatusCode::NOT_FOUND, "no_store", NO_STORE);
+    };
+    let count = query.hashes.len();
+    if !(1..=50).contains(&count) {
+        return crate::http::json_error(StatusCode::BAD_REQUEST, "invalid_body_count");
+    }
+    let mut remaining = BATCH_BYTES;
+    let mut items = Vec::with_capacity(count);
+    for hash in &query.hashes {
+        let item = if remaining == 0 {
+            BodyItem::Other { code: "deferred" }
+        } else if state.policy.taken_down(&hash.0) {
+            BodyItem::Other { code: "taken_down" }
+        } else {
+            match local_body(store, &Digest(hash.0), &mut remaining).await {
+                Ok(item) => item,
+                Err(error) => {
+                    tracing::error!(?error, "content store operation failed");
+                    BodyItem::Other {
+                        code: "store_failed",
+                    }
+                }
+            }
+        };
+        items.push(item);
+    }
+    // An early result can be taken down during any subsequent read.
+    for (hash, item) in query.hashes.iter().zip(&mut items) {
+        if state.policy.taken_down(&hash.0) {
+            *item = BodyItem::Other { code: "taken_down" };
+        }
+    }
+    json_ok(items)
 }
 
 pub async fn content(

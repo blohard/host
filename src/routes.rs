@@ -198,6 +198,7 @@ pub fn router(state: Arc<AppState>, web_dir: Option<PathBuf>) -> Router {
     let web_dir = web_dir.filter(|_| state.gateway.is_some());
     let visitor_limits = Arc::new(crate::visitor::Limits::default());
     let domain = ApiRoutes::new(state.clone(), visitor_limits.clone())
+        .route("/api/bodies", post(crate::reads::bodies), Admission::Free)
         .route(
             "/api/chains/{chain_id}/key-activations",
             post(crate::keyring_http::activations),

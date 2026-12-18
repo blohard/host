@@ -226,7 +226,8 @@ happen, never the chain facts the journals replay.
 | `Sweep.missing` | A body or attachment hash → the message that vouches for it, and which kind it is | At most 100,000 per chain. An entry goes once the record is stored or this host refuses it. Four are copied per pass, in turn, skipping those backing off |
 | `Peers.background` | Two turns for background copying | Shared by every chain's sweep, so readers keep six of the eight fetch slots |
 | The sweep's walk cursor | The last message id visited by the walk that runs once per process | Lost on restart, which starts the walk over the store again. It notes analyzed bodies the store has lost, and the attachments of the bodies it has |
-| `Names.cache` | Address → a name, its source and an avatar link, or no name | 100,000 entries. A name is kept for a day, no name for an hour, and failures aren't kept |
+| `Names.cache` | Address → a name, its source and an optional avatar link, or no name | 100,000 entries. Complete names last a day, partial or missing names an hour. Lookup errors are not cached |
+| `Names.inline_cache` | Address → a name, its source and an inline avatar | 4,096 entries with the same lifetimes. At most 8 KiB per data URL and 32 MiB of avatar data in total |
 | `Names.flights` | Address → a lookup in progress, which other requests can join | 24 lookups at once, at most 96 waiting, 30 seconds in all |
 
 The holding area is shared by every chain and never serves unconfirmed bytes. Uploading the same
@@ -263,7 +264,8 @@ cooldown, so backoff is a bounded cache of retry state, not a promise never to r
 Peer and name fetches keep running when the request that started them disconnects, so other requests
 can join them. `flights::Flights` holds the shared key and the capacity until the work finishes, and
 cleans up even if it panics. Callers update the cache or the backoff before releasing the key.
-Results in flight are not a permanent cache. Name entries hold avatar links, not downloaded images.
+Results in flight are not a permanent cache. The host keeps avatar URLs supplied by name records
+and never fetches the images they link to. Inline pictures stay in their own cache.
 Content fetched from a peer goes through the same anchoring checks into the right store. A body
 uploaded locally can be used right away, even while fetching it from peers is cooling down.
 

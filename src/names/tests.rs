@@ -178,6 +178,31 @@ fn bounded_name_packets_and_avatar_references() {
     assert!(avatar_url(format!("https://example.test/{}", "a".repeat(MAX_AVATAR))).is_none());
 }
 
+#[test]
+fn inline_avatar_records_are_bounded_and_require_standard_base64() {
+    for kind in ["svg+xml", "png", "jpeg", "webp"] {
+        let url = format!("data:image/{kind};base64,YWI=");
+        assert_eq!(avatar_url(url.clone()), Some(url));
+    }
+    // Include the prefix when fitting the last complete quartet.
+    let prefix = "data:image/webp;base64,";
+    let payload = "AAAA".repeat(((8 << 10) - prefix.len()) / 4);
+    assert!(avatar_url(format!("{prefix}{payload}")).is_some());
+    assert!(avatar_url(format!("{prefix}{payload}AAAA")).is_none());
+    for value in [
+        "data:text/html;base64,YQ==",
+        "data:image/svg+xml;charset=utf-8;base64,YQ==",
+        "data:image/svg+xml;base64,",
+        "data:image/svg+xml;base64,!!!!",
+        "data:image/png;base64,YQ",
+        "data:image/png;base64,YQ= ",
+        "data:image/png;base64,YR==",
+        "data:image/png;base64,YQ==#fragment",
+    ] {
+        assert!(avatar_url(value.into()).is_none(), "{value}");
+    }
+}
+
 #[tokio::test]
 async fn verified_ens_is_shared_and_cached_with_its_avatar() {
     let mock = Arc::new(Mock::default());
@@ -210,6 +235,32 @@ async fn verified_ens_is_shared_and_cached_with_its_avatar() {
     assert_eq!(call.gateways, [BATCH_GATEWAY]);
     assert!(calls.iter().all(|r| r["params"][0]["to"] == UNIVERSAL
         && r["params"][0]["gas"] == format!("0x{:x}", rpc::SIM_GAS_CAP)));
+    task.abort();
+}
+
+#[tokio::test]
+async fn inline_avatars_share_lookups_but_have_their_own_cache_budget() {
+    let mock = Arc::new(Mock::default());
+    let url = format!("data:image/svg+xml;base64,{}", "AAAA".repeat(1250));
+    mock.answers.lock().unwrap().extend([
+        primary("alice.eth"),
+        ok(resolveWithGatewaysCall::abi_encode_returns(
+            &resolveWithGatewaysReturn {
+                result: textCall::abi_encode_returns(&url).into(),
+                resolver: Default::default(),
+            },
+        )),
+    ]);
+    let (upstream, task) = endpoint(mock.clone()).await;
+    let names = Arc::new(service(upstream, false));
+    let address = crate::chain::Hex([0x11; 20]);
+    let entry = names.lookup(address).await.unwrap();
+    assert_eq!(entry.avatar.as_ref(), Some(&url));
+    assert!(!entry.partial);
+    assert!(names.cache.get(&address).is_none());
+    assert_eq!(names.cached(address).unwrap().avatar.as_ref(), Some(&url));
+    assert_eq!(names.lookup(address).await.unwrap().avatar, Some(url));
+    assert_eq!(mock.calls.lock().unwrap().len(), 2);
     task.abort();
 }
 

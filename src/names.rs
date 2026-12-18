@@ -16,6 +16,7 @@ use crate::{
 use alloy_sol_types::{SolCall, SolError, sol};
 use anyhow::{Result, anyhow, ensure};
 use axum::{Extension, extract::State, http::StatusCode, response::Response};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -66,6 +67,10 @@ const MAX_PENDING: usize = 96;
 /// A day's distinct names. An entry is an address, a name of at most 255
 /// bytes and an avatar URL of at most 2 KiB; typical ones are a few hundred bytes.
 const CACHE_ENTRIES: usize = 100_000;
+/// Inline pictures get their own 32 MiB payload budget. Caching the complete
+/// answer together keeps the picture and name on the same expiration clock.
+const MAX_INLINE_AVATAR: usize = 8 << 10;
+const INLINE_CACHE_ENTRIES: usize = (32 << 20) / MAX_INLINE_AVATAR;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Entry {
@@ -117,6 +122,7 @@ pub struct Names {
     #[cfg(test)]
     gateway_url: String,
     cache: crate::expiring::Expiring<Address, Entry>,
+    inline_cache: crate::expiring::Expiring<Address, Entry>,
     flights: Flights<Address, Answer>,
     forward_cache: crate::expiring::Expiring<String, forward::Resolved>,
     forward_flights: Flights<String, Result<forward::Resolved, &'static str>>,
@@ -133,7 +139,9 @@ const UPSTREAM_PAUSE: Duration = Duration::from_secs(30);
 
 impl Names {
     pub fn cached(&self, address: Address) -> Option<Entry> {
-        self.cache.get(&address)
+        self.cache
+            .get(&address)
+            .or_else(|| self.inline_cache.get(&address))
     }
 
     pub fn new(config: NamesConfig, client: rpc::Upstream) -> Result<Self> {
@@ -150,6 +158,7 @@ impl Names {
             #[cfg(test)]
             gateway_url: BATCH_GATEWAY.into(),
             cache: crate::expiring::Expiring::new(CACHE_ENTRIES),
+            inline_cache: crate::expiring::Expiring::new(INLINE_CACHE_ENTRIES),
             flights: Flights::new(MAX_PENDING),
             forward_cache: crate::expiring::Expiring::new(2048),
             forward_flights: Flights::new(MAX_PENDING),
@@ -168,16 +177,20 @@ impl Names {
         address: Address,
         permit: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     ) -> Answer {
-        if let Some(entry) = self.cache.get(&address) {
+        if let Some(entry) = self.cached(address) {
             return Ok(entry);
         }
         let service = self.clone();
         self.flights
-            .run(address, || self.cache.get(&address).map(Ok), async move {
+            .run(address, || self.cached(address).map(Ok), async move {
                 service
                     .run_lookup(permit, async {
                         let entry = service.fetch_display_identity(address).await?;
-                        service.cache.put(address, entry.clone(), lifetime(&entry));
+                        let cache = match entry.avatar.as_deref() {
+                            Some(url) if url.starts_with("data:") => &service.inline_cache,
+                            _ => &service.cache,
+                        };
+                        cache.put(address, entry.clone(), lifetime(&entry));
                         Ok(entry)
                     })
                     .await
@@ -736,6 +749,19 @@ fn normalized(name: &str) -> bool {
     NORMALIZER.normalize(name).is_ok_and(|n| n == name)
 }
 fn avatar_url(value: String) -> Option<String> {
+    if let Some(data) = value.strip_prefix("data:image/") {
+        if value.len() > MAX_INLINE_AVATAR {
+            return None;
+        }
+        // Check the envelope only. The browser decodes the picture in an
+        // image context. The host never renders or serves it as a document.
+        let (kind, payload) = data.split_once(";base64,")?;
+        if !matches!(kind, "svg+xml" | "png" | "jpeg" | "webp") || payload.is_empty() {
+            return None;
+        }
+        STANDARD.decode(payload).ok()?;
+        return Some(value);
+    }
     if value.len() > MAX_AVATAR {
         return None;
     }
@@ -761,7 +787,7 @@ pub async fn cached_response(
     use axum::RequestExt as _;
     let names = state.gateway.as_ref()?.names.as_ref()?;
     let JsonPath(address) = request.extract_parts::<JsonPath<Address>>().await.ok()?;
-    Some(json_ok(json!(names.cached(address)?)))
+    Some(json_ok(names.cached(address)?))
 }
 
 pub async fn lookup(
@@ -770,10 +796,10 @@ pub async fn lookup(
     permit: Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
 ) -> Response {
     let Some(names) = state.gateway.as_ref().and_then(|g| g.names.as_ref()) else {
-        return json_ok(json!(Entry::absent()));
+        return json_ok(Entry::absent());
     };
     match names.lookup_admitted(address, permit.map(|p| p.0)).await {
-        Ok(entry) => json_ok(json!(entry)),
+        Ok(entry) => json_ok(entry),
         Err(code) => json_error(StatusCode::SERVICE_UNAVAILABLE, code),
     }
 }

@@ -967,9 +967,15 @@ forward check and the avatar. Custom resolvers are called only through the confi
 the same limits on gas, answer size and lookup time, and their CCIP URLs are not followed. An empty
 answer from a custom resolver means a missing record, not an upstream outage.
 
-Avatar URLs are HTTPS; an IPFS reference becomes an HTTPS gateway URL. NFT avatar URIs are not
-resolved. A name does not make its avatar safe: clients limit download sizes, restrict media types
-and reject SVG.
+The host accepts HTTPS avatar URLs and converts IPFS references to HTTPS gateway URLs.
+It also accepts inline avatars in the form `data:image/png;base64,...` with PNG, JPEG,
+WebP or SVG (`svg+xml`) media types and standard Base64. The entire data URL must fit
+in 8 KiB. The host checks the encoding and leaves image decoding to the client. Inline
+answers have their own 4,096-entry cache with the usual lifetimes. Unsupported references
+(including NFT URIs) leave the verified name intact with a null avatar.
+
+Treat the bytes as untrusted. The web client uses inline pictures only as image sources.
+It never creates an object URL for an inline SVG and continues to reject downloaded SVGs.
 
 ### Transfer recipient names
 

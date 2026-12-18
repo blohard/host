@@ -10,7 +10,7 @@ use axum::{
     http::{HeaderMap, StatusCode, request::Parts},
     response::{IntoResponse, Response},
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     time::Duration,
@@ -186,8 +186,8 @@ impl From<VerifyError> for ApiError {
     }
 }
 
-pub fn json_ok(value: Value) -> Response {
-    (StatusCode::OK, axum::Json(value)).into_response()
+pub fn json_ok(value: impl serde::Serialize) -> Response {
+    Json(value).into_response()
 }
 
 /// A refusal whose message is its code, logged as [`ApiError::respond`] does.
@@ -308,6 +308,7 @@ pub fn client(peer: Option<SocketAddr>, headers: &HeaderMap) -> IpAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     /// A script reads `code`; `error` is the code itself or an explanation.
     #[tokio::test]

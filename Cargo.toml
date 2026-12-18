@@ -16,6 +16,7 @@ alloy-sol-types = { workspace = true }
 alloy-primitives = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
+base64 = "0.22"
 bytes = { workspace = true }
 clap = { workspace = true }
 ens-normalize-rs = { workspace = true }

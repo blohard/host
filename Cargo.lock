@@ -780,6 +780,7 @@ dependencies = [
  "alloy-sol-types",
  "anyhow",
  "axum",
+ "base64",
  "blohard-policy",
  "bytes",
  "clap",

@@ -113,7 +113,7 @@ pub async fn resolve(
         return json_error(StatusCode::SERVICE_UNAVAILABLE, "name_unavailable");
     };
     match names.lookup_name(name, permit.map(|p| p.0)).await {
-        Ok(answer) => json_ok(json!(answer)),
+        Ok(answer) => json_ok(answer),
         Err(code) => json_error(StatusCode::SERVICE_UNAVAILABLE, code),
     }
 }

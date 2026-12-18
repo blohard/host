@@ -61,6 +61,19 @@ fn pulls_missing_records_from_peers() {
             assert_eq!(resp.status(), 404);
             assert_eq!(peer.total_hits(), 0);
 
+            // Batch reads lack anchors. Even a known peer must wait for the individual GET.
+            let batch = post_json(
+                &client,
+                &format!("{base}/api/bodies"),
+                json!({"hashes": [body_hash, stranger_hash]}),
+            )
+            .await;
+            assert_eq!(
+                batch,
+                json!([{"code":"fetch_single"},{"code":"fetch_single"}])
+            );
+            assert_eq!(peer.total_hits(), 0);
+
             // Naming the anchoring message: pulled, verified, stored, served.
             let resp = client
                 .get(format!(

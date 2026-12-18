@@ -95,8 +95,8 @@ client calls they are answered busy at once. So a flood of lookups leaves the he
 line to other client work, such as checking uploads, receipts and replies, and to ingestion. It is
 headroom names cannot spend, not an allocation of its own: whatever client work or ingestion asks
 first spends it. A lookup that needs several calls can be refused partway when the balance sits at
-the line, and is answered 503 `name_unavailable` like any lookup refused by the budget. Lookups
-never pause an upstream for this.
+the line. The individual endpoint answers 503 `name_unavailable`. The batch endpoint
+reports that code on the affected entry. Lookups never pause an upstream for this.
 
 The 32 upstream concurrency slots are split into 28 for client work and four for ingestion, each
 with a two-second wait for a slot, so slow client calls cannot take the follower's slots. Name
@@ -122,8 +122,9 @@ shared across classes using that exact configured endpoint URL; other endpoints 
 indexed reads keep working. It does not coordinate with other processes or replace their budgets.
 Live chain reads, including upload verification, answer 503 `chain_read_unavailable` during this
 pause, with a numeric `Retry-After` rounded up to the next second. Gateway routes that already allow cross-origin reads
-expose this header to those clients. Name lookups also answer 503 without caching a partial or missing name;
-they add no separate 30-second name-provider pause.
+expose this header to those clients. Individual name lookups answer 503 and batch entries
+report `name_unavailable`. Neither caches a partial or missing name or adds a separate
+30-second name-provider pause.
 
 Both chain followers retain their checkpoint and retry a throttled read without shrinking its log
 range or trying receipts. Query-size limits and ambiguous refusals still narrow the range and use
@@ -136,6 +137,11 @@ Each visitor has a budget for work that reads the chain live: reply admission ch
 and transaction lookups share one. Uploads to `/api/publish` and name lookups that miss the cache
 each have their own budget, slots and short queue. Message bodies have upload slots of their own
 within the upload budget, so a visitor's slow attachments cannot hold up their posts. Indexed reads and cached names cost nothing from these budgets, nor does a content request for a record this host has. A content request naming a message for a record this host lacks spends from the reader's live-read budget first, since checking that message asks the chain before any peer is tried; past the budget it answers 429 without asking.
+
+[Batched display names](GATEWAY_API.md#names) share the individual name allowance.
+Each newly started lookup spends one token. Cache hits and checks on work in
+progress are free. A full set of visitor slots defers the remaining cold
+addresses. An exhausted token budget returns a per-address wait.
 
 A refused request gets HTTP 429 `visitor_read_limit` with `Retry-After: 2`. The reference client
 retries an upload refused this way with the same bytes and proof after that wait, at most three

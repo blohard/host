@@ -8,7 +8,7 @@ use crate::{
     chain::Address,
     config::NamesConfig,
     expiring::{NEGATIVE_LIFETIME, SUCCESS_LIFETIME},
-    flights::{FlightError, Flights},
+    flights::{Flight, FlightError, Flights},
     http::{JsonPath, json_error, json_ok},
     rpc,
     server::AppState,
@@ -124,6 +124,8 @@ pub struct Names {
     cache: crate::expiring::Expiring<Address, Entry>,
     inline_cache: crate::expiring::Expiring<Address, Entry>,
     flights: Flights<Address, Answer>,
+    /// Give a batch poll time to observe a failed flight. Never a negative name.
+    batch_failures: crate::expiring::Expiring<Address, &'static str>,
     forward_cache: crate::expiring::Expiring<String, forward::Resolved>,
     forward_flights: Flights<String, Result<forward::Resolved, &'static str>>,
     active: Arc<tokio::sync::Semaphore>,
@@ -160,6 +162,7 @@ impl Names {
             cache: crate::expiring::Expiring::new(CACHE_ENTRIES),
             inline_cache: crate::expiring::Expiring::new(INLINE_CACHE_ENTRIES),
             flights: Flights::new(MAX_PENDING),
+            batch_failures: crate::expiring::Expiring::new(MAX_PENDING),
             forward_cache: crate::expiring::Expiring::new(2048),
             forward_flights: Flights::new(MAX_PENDING),
             active: Arc::new(tokio::sync::Semaphore::new(MAX_ACTIVE)),
@@ -180,23 +183,67 @@ impl Names {
         if let Some(entry) = self.cached(address) {
             return Ok(entry);
         }
-        let service = self.clone();
         self.flights
-            .run(address, || self.cached(address).map(Ok), async move {
-                service
-                    .run_lookup(permit, async {
-                        let entry = service.fetch_display_identity(address).await?;
-                        let cache = match entry.avatar.as_deref() {
-                            Some(url) if url.starts_with("data:") => &service.inline_cache,
-                            _ => &service.cache,
-                        };
-                        cache.put(address, entry.clone(), lifetime(&entry));
-                        Ok(entry)
-                    })
-                    .await
-            })
+            .run(
+                address,
+                || self.cached(address).map(Ok),
+                self.clone().resolve_address(address, permit),
+            )
             .await
             .map_err(flight_error)?
+    }
+
+    async fn resolve_address(
+        self: Arc<Self>,
+        address: Address,
+        permit: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+    ) -> Answer {
+        self.run_lookup(permit, async {
+            let entry = self.fetch_display_identity(address).await?;
+            let cache = match entry.avatar.as_deref() {
+                Some(url) if url.starts_with("data:") => &self.inline_cache,
+                _ => &self.cache,
+            };
+            cache.put(address, entry.clone(), lifetime(&entry));
+            Ok(entry)
+        })
+        .await
+    }
+
+    fn poll_address(
+        self: &Arc<Self>,
+        address: Address,
+        limits: &crate::visitor::Limits,
+        ip: std::net::IpAddr,
+    ) -> Answer {
+        let flight = self
+            .flights
+            .start(
+                address,
+                || {
+                    self.cached(address)
+                        .map(Ok)
+                        .or_else(|| self.batch_failures.get(&address).map(Err))
+                },
+                || {
+                    let permit = limits.try_name(ip).map_err(Err)?;
+                    let service = self.clone();
+                    Ok(async move {
+                        let result = service.clone().resolve_address(address, Some(permit)).await;
+                        if let Err(code) = result {
+                            service
+                                .batch_failures
+                                .put(address, code, Duration::from_secs(2));
+                        }
+                        result
+                    })
+                },
+            )
+            .map_err(flight_error)?;
+        match flight {
+            Flight::Ready(answer) => answer,
+            Flight::Pending(_) => Err("pending"),
+        }
     }
 
     /// Run inside the detached flight, keeping both slots through cache publication.
@@ -788,6 +835,31 @@ pub async fn cached_response(
     let names = state.gateway.as_ref()?.names.as_ref()?;
     let JsonPath(address) = request.extract_parts::<JsonPath<Address>>().await.ok()?;
     Some(json_ok(names.cached(address)?))
+}
+
+/// Return cached answers immediately. Readers poll unresolved addresses together.
+pub async fn batch(
+    State(state): State<Arc<AppState>>,
+    Extension((limits, ip)): Extension<(Arc<crate::visitor::Limits>, std::net::IpAddr)>,
+    axum::Json(query): axum::Json<crate::http::Accounts>,
+) -> Response {
+    if !(1..=50).contains(&query.accounts.len()) {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_account_count");
+    }
+    let names = state.gateway.as_ref().and_then(|g| g.names.as_ref());
+    let mut answers = Vec::with_capacity(query.accounts.len());
+    for address in query.accounts {
+        let answer = match names {
+            Some(names) => names.poll_address(address, &limits, ip),
+            None => Ok(Entry::absent()),
+        };
+        answers.push(match answer {
+            Ok(entry) => json!(entry),
+            Err("visitor_read_limit") => json!({"code":"visitor_read_limit", "retry_after":2}),
+            Err(code) => json!({"code":code}),
+        });
+    }
+    json_ok(answers)
 }
 
 pub async fn lookup(

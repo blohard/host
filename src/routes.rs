@@ -82,6 +82,8 @@ enum Admission {
     Read,
     Name,
     ReverseName,
+    /// Each new lookup takes its own name permit inside the handler.
+    BatchNames,
     Publish,
     Preview,
     DraftPreview,
@@ -125,6 +127,11 @@ impl ApiRoutes {
                                 Kind::Read
                             }
                             Admission::Name => Kind::Name,
+                            Admission::BatchNames => {
+                                let ip = crate::visitor::visitor_ip(&request);
+                                request.extensions_mut().insert((limits, ip));
+                                return next.run(request).await;
+                            }
                             Admission::ReverseName => {
                                 if let Some(response) =
                                     crate::names::cached_response(&mut request, &state).await
@@ -223,6 +230,11 @@ pub fn router(state: Arc<AppState>, web_dir: Option<PathBuf>) -> Router {
             "/api/chains/{chain_id}/keyring/{holder}/trades",
             get(crate::keyring_http::trades),
             Admission::Free,
+        )
+        .route(
+            "/api/names",
+            post(crate::names::batch),
+            Admission::BatchNames,
         )
         .route(
             "/api/names/{address}",

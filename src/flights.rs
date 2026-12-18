@@ -11,6 +11,11 @@ use tokio::sync::watch;
 
 type Pending<V> = watch::Receiver<Option<V>>;
 
+pub enum Flight<V> {
+    Ready(V),
+    Pending(Pending<V>),
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum FlightError {
     Busy,
@@ -36,48 +41,62 @@ impl<K: Eq + Hash + Clone + Send + 'static, V: Clone + Send + Sync + 'static> Fl
         }
     }
 
-    /// Check `ready` under the registration lock before starting distinct
-    /// work. A completing worker has published its cache/backoff first, so
-    /// a new reader cannot miss both the old flight and its remembered result.
+    /// Join an existing flight or start one without waiting. Check the cache
+    /// under the registration lock. Call `prepare` only for new work with
+    /// capacity, so a poll or duplicate never spends another visitor token.
+    /// A refused start returns its answer without creating a worker.
+    pub fn start<F: Future<Output = V> + Send + 'static>(
+        &self,
+        key: K,
+        ready: impl FnOnce() -> Option<V>,
+        prepare: impl FnOnce() -> Result<F, V>,
+    ) -> Result<Flight<V>, FlightError> {
+        let mut pending = self
+            .inner
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(rx) = pending.get(&key) {
+            return Ok(Flight::Pending(rx.clone()));
+        }
+        if let Some(value) = ready() {
+            return Ok(Flight::Ready(value));
+        }
+        if pending.len() >= self.inner.cap {
+            return Err(FlightError::Busy);
+        }
+        let work = match prepare() {
+            Ok(work) => work,
+            Err(answer) => return Ok(Flight::Ready(answer)),
+        };
+        let (tx, rx) = watch::channel(None);
+        pending.insert(key.clone(), rx.clone());
+        let completion = Completion {
+            inner: self.inner.clone(),
+            key,
+        };
+        tokio::spawn(async move {
+            // Drop removes the key even when the worker panics. Its
+            // sender then closes and all waiters receive Stopped.
+            let completion = completion;
+            let result = work.await;
+            let _ = tx.send(Some(result));
+            // Publish before removal: a racing reader either joins
+            // this completed flight or checks the caller's cache.
+            drop(completion);
+        });
+        Ok(Flight::Pending(rx))
+    }
+
     pub async fn run(
         &self,
         key: K,
         ready: impl FnOnce() -> Option<V>,
         work: impl Future<Output = V> + Send + 'static,
     ) -> Result<V, FlightError> {
-        let mut rx = {
-            let mut pending = self
-                .inner
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(rx) = pending.get(&key) {
-                rx.clone()
-            } else {
-                if let Some(value) = ready() {
-                    return Ok(value);
-                }
-                if pending.len() >= self.inner.cap {
-                    return Err(FlightError::Busy);
-                }
-                let (tx, rx) = watch::channel(None);
-                pending.insert(key.clone(), rx.clone());
-                let completion = Completion {
-                    inner: self.inner.clone(),
-                    key,
-                };
-                tokio::spawn(async move {
-                    // Drop removes the key even when the worker panics. Its
-                    // sender then closes and all waiters receive Stopped.
-                    let completion = completion;
-                    let result = work.await;
-                    let _ = tx.send(Some(result));
-                    // Publish before removal: a racing reader either joins
-                    // this completed flight or checks the caller's cache.
-                    drop(completion);
-                });
-                rx
-            }
+        let mut rx = match self.start(key, ready, || Ok(work))? {
+            Flight::Ready(value) => return Ok(value),
+            Flight::Pending(rx) => rx,
         };
         loop {
             if let Some(value) = rx.borrow_and_update().clone() {

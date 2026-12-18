@@ -359,6 +359,18 @@ fn cached_reverse_names_bypass_the_shared_forward_and_reverse_budget() {
                 .lookup(address.parse().unwrap())
                 .await
                 .unwrap();
+            let batch = |accounts: Value| {
+                client
+                    .post(format!("{base}/api/names"))
+                    .json(&json!({"accounts":accounts}))
+                    .send()
+            };
+            for size in [0, 51] {
+                assert_eq!(
+                    batch(json!(vec![address; size])).await.unwrap().status(),
+                    400
+                );
+            }
             for _ in 0..32 {
                 assert_eq!(
                     client
@@ -388,6 +400,14 @@ fn cached_reverse_names_bypass_the_shared_forward_and_reverse_budget() {
                 .unwrap();
             assert_eq!(response.status(), 200);
             assert_eq!(response.json::<Value>().await.unwrap()["name"], Value::Null);
+            let other = "0x0000000000000000000000000000000000000002";
+            let response = batch(json!([address, other, address])).await.unwrap();
+            assert_eq!(response.status(), 200);
+            let absent = json!({"name":null, "source":null, "avatar":null});
+            assert_eq!(
+                response.json::<Value>().await.unwrap(),
+                json!([absent, {"code":"visitor_read_limit","retry_after":2}, absent])
+            );
         },
     );
 }

@@ -1811,3 +1811,72 @@ async fn throttle_recipient_recovers_without_a_name_pause_or_negative_cache() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn batch_polls_share_flights_and_charge_only_new_work() {
+    let mock = Arc::new(Mock::default());
+    mock.answers
+        .lock()
+        .unwrap()
+        .extend((0..5).map(|_| absent()));
+    let (url, server) = endpoint(mock.clone()).await;
+    let names = Arc::new(service(url, false));
+    let limits = crate::visitor::Limits::default();
+    let ip = "192.0.2.1".parse().unwrap();
+    let address = |i| crate::chain::Hex([i; 20]);
+    // Before yielding, every started lookup still holds its visitor permit.
+    for _ in 0..50 {
+        for i in 1..=4 {
+            assert_eq!(
+                names.poll_address(address(i), &limits, ip).unwrap_err(),
+                "pending"
+            );
+        }
+        assert_eq!(
+            names.poll_address(address(5), &limits, ip).unwrap_err(),
+            "deferred"
+        );
+    }
+    assert_eq!(
+        names
+            .poll_address(address(5), &limits, "192.0.2.2".parse().unwrap())
+            .unwrap_err(),
+        "pending"
+    );
+    // A single-address reader can join any of the detached batch lookups.
+    for i in 1..=5 {
+        assert!(names.lookup(address(i)).await.unwrap().name.is_none());
+        assert!(
+            names
+                .poll_address(address(i), &limits, ip)
+                .unwrap()
+                .name
+                .is_none()
+        );
+    }
+    assert_eq!(mock.calls.lock().unwrap().len(), 5);
+    server.abort();
+}
+
+#[tokio::test]
+async fn batch_failure_is_observable_without_becoming_a_negative_name() {
+    let mock = Arc::new(Mock::default());
+    mock.answers.lock().unwrap().extend([
+        json!({"error":{"code":-32603,"message":"unavailable"}}),
+        absent(),
+    ]);
+    let (url, server) = endpoint(mock.clone()).await;
+    let names = Arc::new(service(url, false));
+    let limits = crate::visitor::Limits::default();
+    let address = crate::chain::Hex([7; 20]);
+    let poll = || names.poll_address(address, &limits, "192.0.2.1".parse().unwrap());
+    assert_eq!(poll().unwrap_err(), "pending");
+    assert_eq!(names.lookup(address).await.unwrap_err(), "name_unavailable");
+    assert_eq!(poll().unwrap_err(), "name_unavailable");
+    assert!(names.cached(address).is_none());
+    // An explicit lookup can recover immediately. Its answer takes priority.
+    assert!(names.lookup(address).await.unwrap().name.is_none());
+    assert!(poll().unwrap().name.is_none());
+    assert_eq!(mock.calls.lock().unwrap().len(), 2);
+    server.abort();
+}

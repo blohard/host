@@ -913,6 +913,30 @@ whether the body is available.
 
 ## Names
 
+`POST /api/names` takes `{"accounts":["0x…","0x…"]}` for 1 to 50 addresses.
+Invalid counts return 400 `invalid_account_count`. The result is an array in
+request order, including duplicates. Cached entries have the same fields and
+lifetimes as the individual GET below. A host without name service answers
+with null fields.
+
+A batch returns immediately. Each new lookup spends one visitor name token
+and holds one of that visitor's four name slots until completion. The
+allowance of 32 tokens refills at two per second and is shared with
+individual lookups and transfer recipient resolution. Cache hits and checks
+on work in progress cost no extra tokens. An unfinished or
+unavailable entry carries a `code` instead of a name.
+
+| Code | Meaning |
+| --- | --- |
+| `pending` | The address has a lookup in progress. |
+| `deferred` | All visitor slots are in use. No lookup started. |
+| `visitor_read_limit` | Wait `retry_after` seconds before trying again. |
+| `host_busy`, `name_unavailable` | Temporary failure. Retry with backoff. |
+
+Poll unresolved entries together. Never treat a code as proof that a name
+is absent. Batch readers can observe a failed lookup for two seconds unless
+a successful result arrives first.
+
 `GET /api/names/{address}` returns `{name,source,avatar}`, each of which may be null. The host shows
 a name only when its reverse record and forward resolution agree, checking ENS on Ethereum first and
 then Basenames on Base. A name counts only in ENS's normalized spelling (ENSIP-15). The registries
@@ -921,8 +945,8 @@ could pass for another account's name. Clients need not normalize again. The hos
 private upstream URLs.
 
 With no name service configured, or no verified name, the fields are null; a failed lookup returns
-503. A found name is cached for a day, and a negative or partial answer for an hour. Errors are not
-cached, but an upstream that fails is paused for 30 seconds rather than asked again on every lookup.
+503. A found name is cached for a day, and a negative or partial answer for an hour.
+The individual GET never reuses a batch failure. A failing upstream is paused for 30 seconds.
 Capacity limits are an exception: a local budget/slot refusal or a recognized RPC throttle answers
 503 without caching a missing or partial name, even when a Basename could replace ENS or only the
 avatar read failed. A throttle uses the RPC transport's endpoint cooldown and adds no separate

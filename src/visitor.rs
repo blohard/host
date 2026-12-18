@@ -211,6 +211,18 @@ impl Limits {
         permit
     }
 
+    /// A batch never waits for a visitor slot. Return the token if another
+    /// lookup occupies the slot, so repeated polls only pay for work started.
+    pub fn try_name(&self, ip: IpAddr) -> Result<Arc<OwnedSemaphorePermit>, &'static str> {
+        let (active, _) = self
+            .budget(ip, Instant::now(), Kind::Name)
+            .ok_or("visitor_read_limit")?;
+        active.try_acquire_owned().map(Arc::new).map_err(|_| {
+            self.refund(ip, Kind::Name);
+            "deferred"
+        })
+    }
+
     async fn queued(&self, ip: IpAddr, kind: Kind) -> Option<OwnedSemaphorePermit> {
         let (active, waiting) = self.budget(ip, Instant::now(), kind)?;
         if let Ok(permit) = active.clone().try_acquire_owned() {
@@ -232,16 +244,20 @@ impl Limits {
     }
 }
 
+pub fn visitor_ip(request: &Request) -> IpAddr {
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|p| p.0);
+    crate::http::client(peer, request.headers())
+}
+
 /// Hold the visitor permit through the handler; detached work takes its own clone.
 pub async fn guard(mut request: Request, next: Next, limits: Arc<Limits>, kind: Kind) -> Response {
     if request.method() == axum::http::Method::OPTIONS {
         return next.run(request).await;
     }
-    let peer = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|p| p.0);
-    let ip = crate::http::client(peer, request.headers());
+    let ip = visitor_ip(&request);
     let permit = if matches!(kind, Kind::Read) {
         limits.admit(ip, Instant::now())
     } else {

@@ -1036,8 +1036,9 @@ Fetch and verify a record as described in
 Render `text/plain` on the client as escaped text with its line breaks, combinable `*bold*` and
 `_italics_` spans, and clickable URLs and domains ([spec §6][spec-text]). The host returns the
 original bytes, not formatted HTML. Link metadata comes through the host. Thumbnails from outside
-sites load automatically for your own posts and the authors you follow; other thumbnails wait for a
-press. These are the reference forms ([spec §7][spec-7]):
+sites load automatically for your own posts and the authors you follow. In the Curated stream,
+the web client also loads them for authors on the host's curated list. Other external thumbnails
+wait for a press. These are the reference forms ([spec §7][spec-7]):
 
 | Form | Interpretation |
 |---|---|

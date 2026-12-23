@@ -15,7 +15,7 @@ const CHUNK_BYTES: usize = 256;
 // inline icon, a build banner or an app's config often runs past 8 KiB.
 // The cost of a page of such floods grows with this bound, so it stays as low
 // as those heads allow.
-const TOKEN_BYTES: usize = 16 << 10;
+pub(super) const TOKEN_BYTES: usize = 16 << 10;
 
 #[derive(Default)]
 struct Head {

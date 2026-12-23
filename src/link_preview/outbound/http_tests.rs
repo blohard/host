@@ -749,7 +749,7 @@ async fn redirects_are_rechecked_and_fetching_is_html_only_and_bounded() {
 }
 
 #[tokio::test]
-async fn dexscreener_admission_counts_the_api_host_before_spending_post_budget() {
+async fn preview_admission_counts_the_api_host_before_spending_post_budget() {
     use super::super::{PreviewSource, Previews};
     let service = Arc::new(
         Previews::new(Config {
@@ -757,11 +757,20 @@ async fn dexscreener_admission_counts_the_api_host_before_spending_post_budget()
         })
         .unwrap(),
     );
-    let api = url("https://api.dexscreener.com/").unwrap();
-    let held = [(); 2].map(|_| service.fetcher.destinations.take(&api).unwrap());
+    let held = ["https://api.dexscreener.com/", "https://publish.x.com/"].map(|api| {
+        [(); 2].map(|_| {
+            service
+                .fetcher
+                .destinations
+                .take(&url(api).unwrap())
+                .unwrap()
+        })
+    });
     for link in [
         "https://dexscreener.com/base/abc",
         "https://www.dexscreener.com/solana/AbCd",
+        "https://x.com/example/status/42?s=19",
+        "https://twitter.com/i/web/status/42",
     ] {
         assert!(matches!(
             service
@@ -782,7 +791,7 @@ async fn dexscreener_admission_counts_the_api_host_before_spending_post_budget()
 
 #[tokio::test]
 async fn dexscreener_cards_keep_transport_bounds_deadlines_and_image_policy() {
-    use super::super::{PreviewSource, Previews, dexscreener};
+    use super::super::{Api, PreviewSource, Previews};
     use axum::{
         extract::Path,
         http::{HeaderMap, StatusCode},
@@ -909,8 +918,7 @@ async fn dexscreener_cards_keep_transport_bounds_deadlines_and_image_policy() {
             .admit(&target, PreviewSource::Draft, None)
             .await
             .unwrap();
-        let pair =
-            dexscreener::Pair::from_url(&url("https://dexscreener.com/base/abc").unwrap()).unwrap();
+        let pair = Api::from_url(&url("https://dexscreener.com/base/abc").unwrap()).unwrap();
         let deadline = Instant::now()
             + if case == "stalled" {
                 Duration::from_millis(150)

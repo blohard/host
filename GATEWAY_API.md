@@ -1373,17 +1373,25 @@ lookup or an image server's redirects.
 DEX Screener pair links (`dexscreener.com/<chain>/<pair>`, also `www.dexscreener.com`)
 use its public pair API instead of fetching the webpage. The response must match the requested
 chain and pair. Cards show the token name and symbol, trading pair and exchange, and prefer the
-banner over the icon. Prices and market figures are omitted because previews are cached. The
-original link remains the card's destination. Other URLs still use HTML metadata. Successful
-published cards use the normal one-day preview lifetime, rather than the API response's cache
-headers, so token names and banners can lag changes by up to a day.
+banner over the icon. Prices and market figures are omitted because previews are cached.
 
-API requests use the same outbound address checks, shared slots and ten-second deadline, with the
-two-destination-slot limit applied to `api.dexscreener.com`. Responses must be JSON and fit within
-64 KiB after decompression; redirects are refused. Image addresses pass the normal HTTPS and
-operator-address checks. The slots limit concurrency, not requests per minute: traffic across
-many distinct pairs can still hit the provider's rate limit. API throttles and server errors
-retain the normal retry cooldown for the requested URL, not the API host as a whole.
+X posts (`x.com/<handle>/status/<id>`, including `twitter.com` links and the `i/status` and
+`i/web/status` forms) use [X's oEmbed API](https://docs.x.com/x-for-websites/oembed-api).
+The host sends only the numeric post ID in a canonical status URL and requests no widget script.
+The returned post URL must match the ID. The card shows the returned author's name and handle
+and the plain text of the post, including link labels. No widget HTML or media goes to the client.
+The host skips missing posts and unrecognized or oversized HTML snippets (over 16 KiB).
+
+Both kinds of card keep the original link as their destination. Other URLs still use HTML
+metadata. Successful published cards use the normal one-day preview lifetime regardless of
+the API response's cache headers, so changes can take up to a day to appear.
+
+API requests use the same outbound address checks, shared slots and ten-second deadline. The
+two-slot limit applies separately to `api.dexscreener.com` and `publish.x.com`. Responses must be
+JSON and fit within 64 KiB after decompression. Redirects are refused. Image addresses pass the
+normal HTTPS and operator-address checks. Even with two concurrent requests, traffic across
+many distinct links can still hit the provider's rate limit. API throttles and server errors
+retain the normal retry cooldown for the requested URL alone.
 
 ### Limits and caching
 

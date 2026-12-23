@@ -5,6 +5,7 @@ mod http;
 pub use http::{authorize_or_cached_response, draft, lookup};
 mod metadata;
 mod outbound;
+mod x;
 use crate::{
     expiring::{Expiring, NEGATIVE_LIFETIME, SUCCESS_LIFETIME},
     flights::Flights,
@@ -27,6 +28,36 @@ struct Metadata {
     description: String,
     image: Option<String>,
 }
+
+/// A link with a fixed JSON endpoint. Select it before admission so the
+/// destination limit applies to the server that actually gets the request.
+enum Api {
+    Pair(dexscreener::Pair),
+    Post(x::Post),
+}
+
+impl Api {
+    fn from_url(url: &Url) -> Option<Self> {
+        dexscreener::Pair::from_url(url)
+            .map(Self::Pair)
+            .or_else(|| x::Post::from_url(url).map(Self::Post))
+    }
+
+    fn endpoint(&self) -> Url {
+        match self {
+            Self::Pair(pair) => pair.endpoint(),
+            Self::Post(post) => post.endpoint(),
+        }
+    }
+
+    fn parse(&self, bytes: &[u8]) -> Result<Option<Metadata>, outbound::Failure> {
+        match self {
+            Self::Pair(pair) => pair.parse(bytes),
+            Self::Post(post) => post.parse(bytes),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Entry {
     value: Result<Option<Metadata>, ()>,
@@ -190,12 +221,12 @@ impl Previews {
             .run(flight, || self.cache.get(&key).map(Ok), async move {
                 // The worker owns the permits until it finishes: a reader that
                 // disconnects cannot free capacity its fetch still uses.
-                let pair = dexscreener::Pair::from_url(&url);
-                let target = pair.as_ref().map_or(url, dexscreener::Pair::endpoint);
+                let api = Api::from_url(&url);
+                let target = api.as_ref().map_or(url, Api::endpoint);
                 let (destination, permits) = service.admit(&target, source, visitor).await?;
                 let deadline = Instant::now() + FETCH_DEADLINE;
                 let entry = service
-                    .fetch_card(target, destination, permits, deadline, pair)
+                    .fetch_card(target, destination, permits, deadline, api)
                     .await?;
                 service.remember(source, worker_key, &entry);
                 Ok(entry)
@@ -251,7 +282,7 @@ impl Previews {
         Ok((destination, permits))
     }
 
-    /// Fetch the page, parse its head and check its image, all before
+    /// Fetch the metadata, parse it and check its image, all before
     /// `deadline`, and make the outcome an entry.
     async fn fetch_card(
         &self,
@@ -259,18 +290,18 @@ impl Previews {
         destination: outbound::Destination,
         permits: FetchPermits,
         deadline: Instant,
-        pair: Option<dexscreener::Pair>,
+        api: Option<Api>,
     ) -> Result<Entry, u64> {
         let fetched = tokio::time::timeout_at(deadline.into(), async {
-            let format = if pair.is_some() {
+            let format = if api.is_some() {
                 outbound::Format::Json
             } else {
                 outbound::Format::Html
             };
             let mut page = self.fetcher.fetch(url, destination, format).await?;
-            let (parsed, permits) = if let Some(pair) = pair {
+            let (parsed, permits) = if let Some(api) = api {
                 let bytes = page.read_json().await?;
-                let (parsed, permits) = blocking_with(permits, move || pair.parse(&bytes)).await?;
+                let (parsed, permits) = blocking_with(permits, move || api.parse(&bytes)).await?;
                 (parsed?, permits)
             } else {
                 let mut bytes = Vec::new();
